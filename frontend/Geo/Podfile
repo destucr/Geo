@@ -1,0 +1,10 @@
+platform :ios, '18.0'
+inhibit_all_warnings!
+use_frameworks!
+
+target 'Geo' do
+  pod 'Alamofire'
+  pod 'RxSwift'
+  pod 'RxCocoa'
+  pod 'SwiftLint'
+end
