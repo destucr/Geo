@@ -20,10 +20,6 @@ spec:
         ports:
         - containerPort: 8080
         env:
-        - name: DATABASE_URL
-          value: "postgres://$(DB_USER):$(DB_PASSWORD)@db:5432/$(DB_NAME)?sslmode=disable"
-        - name: RABBITMQ_URL
-          value: "amqp://$(RABBIT_USER):$(RABBIT_PASSWORD)@rabbitmq:5672/"
         - name: DB_USER
           valueFrom:
             secretKeyRef:
@@ -39,6 +35,8 @@ spec:
             secretKeyRef:
               name: geo-secrets
               key: db-name
+        - name: DB_HOST
+          value: "db"
         - name: RABBIT_USER
           valueFrom:
             secretKeyRef:
@@ -49,6 +47,8 @@ spec:
             secretKeyRef:
               name: geo-secrets
               key: rabbit-password
+        - name: RABBIT_HOST
+          value: "rabbitmq"
 ---
 apiVersion: v1
 kind: Service

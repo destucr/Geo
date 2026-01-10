@@ -63,12 +63,21 @@ func main() {
 	// DB Setup
 	connStr := os.Getenv("DATABASE_URL")
 	if connStr == "" {
-		logger.Fatal("DATABASE_URL environment variable is required")
+		dbUser := os.Getenv("DB_USER")
+		dbPass := os.Getenv("DB_PASSWORD")
+		dbName := os.Getenv("DB_NAME")
+		dbHost := os.Getenv("DB_HOST")
+		if dbHost == "" { dbHost = "db" }
+		if dbUser != "" && dbPass != "" && dbName != "" {
+			connStr = fmt.Sprintf("postgres://%s:%s@%s:5432/%s?sslmode=disable", dbUser, dbPass, dbHost, dbName)
+		} else {
+			logger.Fatal("Database configuration (DATABASE_URL or DB_USER/PASS/NAME) is required")
+		}
 	}
 
 	var err error
 	// Retry Database connection
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 15; i++ {
 		db, err = sql.Open("postgres", connStr)
 		if err == nil {
 			err = db.Ping()
@@ -76,7 +85,7 @@ func main() {
 				break
 			}
 		}
-		logger.Infof("Waiting for Database... (attempt %d)", i+1)
+		logger.Infof("Waiting for Database... (attempt %d) - %v", i+1, err)
 		time.Sleep(5 * time.Second)
 	}
 	if err != nil {
@@ -90,7 +99,15 @@ func main() {
 	// RabbitMQ Setup
 	rabbitURL := os.Getenv("RABBITMQ_URL")
 	if rabbitURL == "" {
-		logger.Fatal("RABBITMQ_URL environment variable is required")
+		rUser := os.Getenv("RABBIT_USER")
+		rPass := os.Getenv("RABBIT_PASSWORD")
+		rHost := os.Getenv("RABBIT_HOST")
+		if rHost == "" { rHost = "rabbitmq" }
+		if rUser != "" && rPass != "" {
+			rabbitURL = fmt.Sprintf("amqp://%s:%s@%s:5672/", rUser, rPass, rHost)
+		} else {
+			logger.Fatal("RabbitMQ configuration (RABBITMQ_URL or RABBIT_USER/PASS) is required")
+		}
 	}
 
 	// Retry RabbitMQ connection
