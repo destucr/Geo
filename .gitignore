@@ -4,7 +4,6 @@
 .LSOverride
 Icon
 
-
 # Xcode
 build/
 DerivedData/
@@ -25,9 +24,8 @@ xcuserdata/
 Config.xcconfig
 
 # CocoaPods
+# Committing Podfile.lock and .xcworkspace is recommended for consistency
 Pods/
-Podfile.lock
-*.xcworkspace
 
 # Swift Package Manager
 .build/
@@ -35,6 +33,7 @@ Podfile.lock
 
 # Go
 /backend/main
+/backend/app
 /backend/backend
 *.exe
 *.exe~
@@ -43,11 +42,17 @@ Podfile.lock
 *.dylib
 *.test
 *.out
-go.sum
 
 # Docker
 .docker/
 
-# Environment
+# Environment / Sensitive
 .env
 .env.local
+.env.*.local
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
