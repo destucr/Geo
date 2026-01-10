@@ -114,9 +114,8 @@ data:
                 "uid": "Prometheus"
               },
               "editorMode": "code",
-              "expr": "rate(http_requests_total[1m])",
-              "legendFormat": "{{method}} {{endpoint}} {{status}}",
-              "range": true,
+                        "expr": "rate(http_requests_total[1m])",
+                        "legendFormat": "{{pod}} - {{method}} {{endpoint}} {{status}}",              "range": true,
               "refId": "A"
             }
           ],
@@ -206,9 +205,8 @@ data:
                 "uid": "Prometheus"
               },
               "editorMode": "code",
-              "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))",
-              "legendFormat": "95th Percentile",
-              "range": true,
+                        "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le, pod))",
+                        "legendFormat": "{{pod}} - 95th Percentile",              "range": true,
               "refId": "A"
             }
           ],
@@ -298,9 +296,8 @@ data:
                 "uid": "Prometheus"
               },
               "editorMode": "code",
-              "expr": "rate(http_requests_total{status=~\"4..|5..\"}[1m])",
-              "legendFormat": "{{method}} {{endpoint}} {{status}}",
-              "range": true,
+                        "expr": "rate(http_requests_total{status=~\"4..|5..\"}[1m])",
+                        "legendFormat": "{{pod}} - {{method}} {{endpoint}} {{status}}",              "range": true,
               "refId": "A"
             }
           ],
@@ -396,13 +393,12 @@ data:
                 "uid": "Loki"
               },
               "editorMode": "code",
-              "expr": "{job=\"docker-syslog\"}",
-              "queryType": "range",
-              "refId": "A"
-            }
-          ],
-          "title": "All Backend Logs",
-          "type": "logs"
+                        "expr": "{pod=~\"geo-backend.*\"}",
+                        "queryType": "range",
+                        "refId": "A"
+                      }
+                    ],
+                    "title": "All Backend Logs",          "type": "logs"
         },
         {
           "datasource": {
@@ -433,13 +429,12 @@ data:
                 "uid": "Loki"
               },
               "editorMode": "code",
-              "expr": "{job=\"docker-syslog\"} |~ \"(?i)error|fail|exception\"",
-              "queryType": "range",
-              "refId": "A"
-            }
-          ],
-          "title": "Error Logs (Filtered)",
-          "type": "logs"
+                        "expr": "{pod=~\"geo-backend.*\"} |~ \"(?i)error|fail|exception\"",
+                        "queryType": "range",
+                        "refId": "A"
+                      }
+                    ],
+                    "title": "Error Logs (Filtered)",          "type": "logs"
         }
       ],
       "refresh": "",
