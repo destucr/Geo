@@ -16,6 +16,9 @@ struct DesignSystem {
         static let accentBlue = UIColor(red: 0.00, green: 0.48, blue: 1.00, alpha: 1.00)
         static let accentRed = UIColor(red: 1.00, green: 0.23, blue: 0.19, alpha: 1.00)
         
+        static let pickup = accentBlue
+        static let dropoff = accentRed
+        
         static let border = UIColor(red: 0.00, green: 0.00, blue: 0.00, alpha: 0.05)
     }
     

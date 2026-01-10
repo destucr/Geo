@@ -2,6 +2,20 @@ import UIKit
 import MapKit
 import CoreLocation
 
+// MARK: - Custom Annotations
+class PickupAnnotation: MKPointAnnotation {}
+class DropOffAnnotation: MKPointAnnotation {}
+
+class DropOffSuggestionAnnotation: NSObject, MKAnnotation {
+    let suggestion: DropOffSuggestion
+    var coordinate: CLLocationCoordinate2D { suggestion.coordinate }
+    var title: String? { suggestion.name }
+    
+    init(suggestion: DropOffSuggestion) {
+        self.suggestion = suggestion
+    }
+}
+
 // MARK: - CLLocationManagerDelegate
 extension FareViewController: CLLocationManagerDelegate {
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -23,6 +37,73 @@ extension FareViewController: MKMapViewDelegate {
             return renderer
         }
         return MKOverlayRenderer(overlay: overlay)
+    }
+    
+    func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+        if annotation is MKUserLocation { return nil }
+        
+        if annotation is PickupAnnotation {
+            let identifier = "Pickup"
+            var view = mapView.dequeueReusableAnnotationView(withIdentifier: identifier)
+            if view == nil {
+                view = MKAnnotationView(annotation: annotation, reuseIdentifier: identifier)
+                view?.canShowCallout = true
+                
+                // Professional Pickup Dot
+                let inner = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 16))
+                inner.backgroundColor = .white
+                inner.layer.cornerRadius = 8
+                
+                let dot = UIView(frame: CGRect(x: 3, y: 3, width: 10, height: 10))
+                dot.backgroundColor = DesignSystem.Colors.pickup
+                dot.layer.cornerRadius = 5
+                
+                inner.addSubview(dot)
+                view?.addSubview(inner)
+                view?.frame = inner.frame
+                
+                // Shadow for depth
+                view?.layer.shadowColor = UIColor.black.cgColor
+                view?.layer.shadowOpacity = 0.2
+                view?.layer.shadowOffset = CGSize(width: 0, height: 2)
+                view?.layer.shadowRadius = 4
+            }
+            return view
+        }
+        
+        if annotation is DropOffAnnotation {
+            let identifier = "DropOff"
+            var view = mapView.dequeueReusableAnnotationView(withIdentifier: identifier) as? MKMarkerAnnotationView
+            if view == nil {
+                view = MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: identifier)
+                view?.markerTintColor = DesignSystem.Colors.dropoff
+                view?.glyphImage = UIImage(systemName: "mappin", withConfiguration: UIImage.SymbolConfiguration(weight: .bold))
+                view?.animatesWhenAdded = true
+            }
+            return view
+        }
+        
+        if let suggestionAnno = annotation as? DropOffSuggestionAnnotation {
+            let identifier = "Suggestion"
+            var view = mapView.dequeueReusableAnnotationView(withIdentifier: identifier) as? MKMarkerAnnotationView
+            if view == nil {
+                view = MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: identifier)
+                view?.markerTintColor = .white
+                view?.glyphImage = UIImage(systemName: "figure.walk", withConfiguration: UIImage.SymbolConfiguration(weight: .bold))
+                view?.glyphTintColor = DesignSystem.Colors.primary
+                view?.displayPriority = .required
+            }
+            return view
+        }
+        
+        return nil
+    }
+    
+    func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
+        if let suggestionAnno = view.annotation as? DropOffSuggestionAnnotation {
+            mapView.setCenter(suggestionAnno.coordinate, animated: true)
+            presenter?.didTapSuggestedPoint(suggestionAnno.suggestion)
+        }
     }
 }
 
@@ -83,20 +164,17 @@ extension FareViewController: UITableViewDelegate, UITableViewDataSource {
         let searchRequest = MKLocalSearch.Request(completion: completion)
         let search = MKLocalSearch(request: searchRequest)
         
-        // Hide list immediately
         self.searchResultsTableView.isHidden = true
         self.view.endEditing(true)
         
         search.start { [weak self] (response, _) in
-            guard let self = self, let coordinate = response?.mapItems.first?.placemark.coordinate else { 
-                print("Could not find coordinate for POI")
-                return 
-            }
+            guard let self = self, let coordinate = response?.mapItems.first?.placemark.coordinate else { return }
             
             self.isProcessingSelection = true
             self.destinationTextField.text = completion.title
             
-            self.processDestination(completion.title, coordinate: coordinate)
+            // UX Revamp: Trigger Refinement + Live Suggestions
+            self.presenter?.didSelectDestination(completion.title, coordinate: coordinate)
             
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 self.isProcessingSelection = false
@@ -105,24 +183,27 @@ extension FareViewController: UITableViewDelegate, UITableViewDataSource {
     }
     
     func processDestination(_ title: String, coordinate: CLLocationCoordinate2D) {
-        // Fallback coordinate handling if user location is nil
         let userCoord = locationManager.location?.coordinate ?? mapView.userLocation.coordinate
         
-        // Update Map
+        // Remove suggestions and any old pins
         self.mapView.removeAnnotations(self.mapView.annotations)
-        let annotation = MKPointAnnotation()
-        annotation.coordinate = coordinate
-        annotation.title = title
-        self.mapView.addAnnotation(annotation)
         
-        self.presenter?.didSelectDestination(title)
-        self.calculateRoute(from: userCoord, to: coordinate)
+        let pickup = PickupAnnotation(); pickup.coordinate = userCoord; pickup.title = "Pickup"
+        self.mapView.addAnnotation(pickup)
+        
+        let dropoff = DropOffAnnotation(); dropoff.coordinate = coordinate; dropoff.title = title
+        self.mapView.addAnnotation(dropoff)
+        
+        self.calculateRoute(from: userCoord, to: coordinate, shouldZoom: true)
     }
     
-    private func calculateRoute(from source: CLLocationCoordinate2D, to destination: CLLocationCoordinate2D) {
+    func calculateRoute(from source: CLLocationCoordinate2D, to destination: CLLocationCoordinate2D, shouldZoom: Bool = false) {
+        let sourcePlacemark = MKPlacemark(coordinate: source)
+        let destPlacemark = MKPlacemark(coordinate: destination)
+        
         let request = MKDirections.Request()
-        request.source = MKMapItem(placemark: MKPlacemark(coordinate: source))
-        request.destination = MKMapItem(placemark: MKPlacemark(coordinate: destination))
+        request.source = MKMapItem(placemark: sourcePlacemark)
+        request.destination = MKMapItem(placemark: destPlacemark)
         request.transportType = .automobile
         
         let directions = MKDirections(request: request)
@@ -137,15 +218,34 @@ extension FareViewController: UITableViewDelegate, UITableViewDataSource {
             
             guard let route = response?.routes.first else { return }
             
+            let pickupName = response?.source.name ?? "Current Location"
+            let dropOffName = response?.destination.name ?? "Dropped off nearby"
+            
             self.mapView.removeOverlays(self.mapView.overlays)
             self.mapView.addOverlay(route.polyline)
             
-            let rect = route.polyline.boundingMapRect
-            self.mapView.setVisibleMapRect(rect, edgePadding: UIEdgeInsets(top: 100, left: 60, bottom: 500, right: 60), animated: true)
+            if shouldZoom {
+                let rect = route.polyline.boundingMapRect
+                self.mapView.setVisibleMapRect(rect, edgePadding: UIEdgeInsets(top: 120, left: 60, bottom: 520, right: 60), animated: true)
+            }
             
             let distanceKm = route.distance / 1000.0
-            self.presenter?.didCalculateRouteDistance(distanceKm)
+            self.presenter?.didCalculateRouteDistance(distanceKm, pickupName: pickupName, dropOffName: dropOffName)
         }
+    }
+    
+    func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+        // If the movement was programmatic (like initial POI zoom), we ignore it
+        if isMapProgrammaticallyMoving {
+            isMapProgrammaticallyMoving = false
+            return
+        }
+        
+        // If in refinement mode (center pin visible), the center of the map is the physical drop-off
+        guard !centerPinView.isHidden else { return }
+        
+        let center = mapView.centerCoordinate
+        presenter?.didUpdateDropOffLocation(coordinate: center)
     }
 }
 
@@ -156,7 +256,7 @@ extension FareViewController: UITextFieldDelegate {
             let geocoder = CLGeocoder()
             geocoder.geocodeAddressString(text) { [weak self] placemarks, _ in
                 guard let self = self, let coordinate = placemarks?.first?.location?.coordinate else { return }
-                self.processDestination(text, coordinate: coordinate)
+                self.presenter?.didSelectDestination(text, coordinate: coordinate)
             }
             textField.resignFirstResponder()
             return true

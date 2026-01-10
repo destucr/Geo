@@ -1,4 +1,5 @@
 import Foundation
+import CoreLocation
 
 class FareInteractor: FareInteractorInputProtocol {
     weak var presenter: FareInteractorOutputProtocol?
@@ -9,11 +10,27 @@ class FareInteractor: FareInteractorInputProtocol {
         Voucher(id: "v3", code: "BIKE4U", description: "Rp 3.000 OFF for GeoBike", discountValue: 3000, applicableServiceIds: ["bike"])
     ]
     
+    private var currentPickup: String = ""
+    private var currentDropOff: String = ""
+    
     func fetchAvailableVouchers() {
         presenter?.didFetchVouchers(mockVouchers)
     }
     
-    func fetchPrice(distanceKm: Double) {
+    func fetchSuggestions(for coordinate: CLLocationCoordinate2D) {
+        // Mock realistic points around the destination (e.g. Gates, Entrances)
+        let suggestions = [
+            DropOffSuggestion(id: "s1", name: "Main Entrance", coordinate: CLLocationCoordinate2D(latitude: coordinate.latitude + 0.0005, longitude: coordinate.longitude + 0.0005)),
+            DropOffSuggestion(id: "s2", name: "Side Gate", coordinate: CLLocationCoordinate2D(latitude: coordinate.latitude - 0.0005, longitude: coordinate.longitude - 0.0005)),
+            DropOffSuggestion(id: "s3", name: "Drop-off Zone", coordinate: CLLocationCoordinate2D(latitude: coordinate.latitude + 0.0002, longitude: coordinate.longitude - 0.0003))
+        ]
+        presenter?.didFetchSuggestions(suggestions)
+    }
+    
+    func fetchPrice(distanceKm: Double, pickupName: String, dropOffName: String) {
+        self.currentPickup = pickupName
+        self.currentDropOff = dropOffName
+        
         APIService.shared.calculateFare(distanceKm: distanceKm) { [weak self] result in
             DispatchQueue.main.async {
                 switch result {
@@ -27,12 +44,17 @@ class FareInteractor: FareInteractorInputProtocol {
     }
     
     func applyVoucher(_ voucher: Voucher?, to baseFare: Double) {
-        let services = generateOptions(baseFare: baseFare, voucher: voucher)
-        presenter?.didCalculateDiscountedServices(services)
+        let services = generateOptions(baseFare: baseFare, voucher: voucher, pickup: currentPickup, dropoff: currentDropOff)
+        DispatchQueue.main.async {
+            self.presenter?.didCalculateDiscountedServices(services)
+        }
     }
     
     func saveBooking(source: String, destination: String, service: ServiceOption) {
-        APIService.shared.saveTrip(source: source, destination: destination, fare: service.price, serviceType: service.title) { [weak self] result in
+        let finalSource = service.pickupName ?? source
+        let finalDest = service.dropOffName ?? destination
+        
+        APIService.shared.saveTrip(source: finalSource, destination: finalDest, fare: service.price, serviceType: service.title) { [weak self] result in
             DispatchQueue.main.async {
                 switch result {
                 case .success:
@@ -44,7 +66,7 @@ class FareInteractor: FareInteractorInputProtocol {
         }
     }
     
-    func generateOptions(baseFare: Double, voucher: Voucher?) -> [ServiceOption] {
+    func generateOptions(baseFare: Double, voucher: Voucher?, pickup: String?, dropoff: String?) -> [ServiceOption] {
         let formatter = NumberFormatter()
         formatter.numberStyle = .currency
         formatter.currencyCode = "IDR"
@@ -56,16 +78,15 @@ class FareInteractor: FareInteractorInputProtocol {
         let xlBase = baseFare * 1.5
         
         return [
-            createOption(id: "bike", title: "GeoBike", base: bikeBase, voucher: voucher, icon: "bicycle", formatter: formatter),
-            createOption(id: "car", title: "GeoCar", base: carBase, voucher: voucher, icon: "car.fill", formatter: formatter),
-            createOption(id: "xl", title: "GeoCar XL", base: xlBase, voucher: voucher, icon: "suv.side.fill", formatter: formatter)
+            createOption(id: "bike", title: "GeoBike", base: bikeBase, voucher: voucher, icon: "bicycle", formatter: formatter, pickup: pickup, dropoff: dropoff),
+            createOption(id: "car", title: "GeoCar", base: carBase, voucher: voucher, icon: "car.fill", formatter: formatter, pickup: pickup, dropoff: dropoff),
+            createOption(id: "xl", title: "GeoCar XL", base: xlBase, voucher: voucher, icon: "suv.side.fill", formatter: formatter, pickup: pickup, dropoff: dropoff)
         ]
     }
     
-    private func createOption(id: String, title: String, base: Double, voucher: Voucher?, icon: String, formatter: NumberFormatter) -> ServiceOption {
+    private func createOption(id: String, title: String, base: Double, voucher: Voucher?, icon: String, formatter: NumberFormatter, pickup: String?, dropoff: String?) -> ServiceOption {
         var discount: Double = 0
         
-        // Eligibility check: nil applicableServiceIds means it applies to everything
         if let v = voucher {
             if v.applicableServiceIds == nil || v.applicableServiceIds?.contains(id) == true {
                 discount = v.discountValue
@@ -73,6 +94,7 @@ class FareInteractor: FareInteractorInputProtocol {
         }
         
         let finalPrice = max(base - discount, 2000)
+        
         return ServiceOption(
             id: id,
             title: title,
@@ -81,7 +103,9 @@ class FareInteractor: FareInteractorInputProtocol {
             discountAmount: discount,
             formattedPrice: formatter.string(from: NSNumber(value: finalPrice)) ?? "",
             formattedOriginalPrice: discount > 0 ? formatter.string(from: NSNumber(value: base)) : nil,
-            iconName: icon
+            iconName: icon,
+            pickupName: pickup,
+            dropOffName: dropoff
         )
     }
 }

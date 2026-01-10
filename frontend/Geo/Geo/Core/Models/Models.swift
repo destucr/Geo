@@ -1,4 +1,5 @@
 import Foundation
+import CoreLocation
 
 // MARK: - App Models
 struct ServiceOption: Sendable {
@@ -10,6 +11,8 @@ struct ServiceOption: Sendable {
     let formattedPrice: String
     let formattedOriginalPrice: String?
     let iconName: String
+    let pickupName: String? // Added for precise locations
+    let dropOffName: String? // Added for precise locations
 }
 
 struct Voucher: Sendable {
@@ -18,6 +21,12 @@ struct Voucher: Sendable {
     let description: String
     let discountValue: Double
     let applicableServiceIds: [String]? // nil means all services
+}
+
+struct DropOffSuggestion: Sendable {
+    let id: String
+    let name: String
+    let coordinate: CLLocationCoordinate2D
 }
 
 // MARK: - API Response Models

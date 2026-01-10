@@ -12,7 +12,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>We need access to your local network to connect to the Geo backend server for testing.</string>
 	<key>BackendBaseURL</key>
-	<string>http://192.168.1.6:8080</string>
+	<string>http://192.168.1.6</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

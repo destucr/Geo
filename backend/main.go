@@ -5,56 +5,44 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
-	"sync"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/buger/jsonparser"
+	_ "github.com/lib/pq"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/sirupsen/logrus"
-	_ "github.com/lib/pq"
+	"github.com/valyala/fasthttp"
+	"github.com/valyala/fasthttp/fasthttpadaptor"
 )
 
 var logger = logrus.New()
 
-// MARK: - Performance Metrics
+// MARK: - Metrics
 var (
-	httpRequestsTotal = promauto.NewCounterVec(
-		prometheus.CounterOpts{
-			Name: "http_requests_total",
-			Help: "Total number of HTTP requests",
-		},
-		[]string{"method", "endpoint", "status"},
-	)
-	httpRequestDuration = promauto.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name:    "http_request_duration_seconds",
-			Help:    "Duration of HTTP requests in seconds",
-			Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1}, // Refined buckets for low latency
-		},
-		[]string{"method", "endpoint"},
-	)
-	tripsTotal = promauto.NewCounter(
-		prometheus.CounterOpts{
-			Name: "geo_trips_total",
-			Help: "Total number of trips saved to database",
-		},
-	)
+	httpRequestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "http_requests_total",
+		Help: "Total number of HTTP requests.",
+	}, []string{"method", "endpoint", "status"})
+
+	httpRequestDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "http_request_duration_seconds",
+		Help:    "Duration of HTTP requests.",
+		Buckets: prometheus.DefBuckets,
+	}, []string{"method", "endpoint"})
+
+	tripsSavedTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "geo_trips_total",
+		Help: "Total number of trips successfully saved.",
+	})
 )
 
 // MARK: - Models
-type FareRequest struct {
-	DistanceKm float64 `json:"distance_km"`
-}
-
-type FareResponse struct {
-	ServiceName string  `json:"service_name"`
-	FareRupiah  float64 `json:"fare_rupiah"`
-	Formatted   string  `json:"formatted_fare"`
-}
-
 type Trip struct {
 	Source      string  `json:"source"`
 	Destination string  `json:"destination"`
@@ -62,190 +50,229 @@ type Trip struct {
 	ServiceType string  `json:"service_type"`
 }
 
-// MARK: - sync.Pool (Part 1: Reducing Allocation Pressure)
-// We pool objects that are created on every request to reduce GC pressure
-var fareRequestPool = sync.Pool{
-	New: func() interface{} { return new(FareRequest) },
-}
-
-var tripPool = sync.Pool{
-	New: func() interface{} { return new(Trip) },
-}
-
-var responseWriterPool = sync.Pool{
-	New: func() interface{} { return new(responseWriter) },
-}
-
 var db *sql.DB
+var rabbitConn *amqp.Connection
+var rabbitChan *amqp.Channel
 
-// MARK: - Concurrency Control (Part 2: Backpressure)
-// Simple semaphore to limit max concurrent requests (Load Shedding)
-var maxConcurrentRequests = make(chan struct{}, 1000)
+const queueName = "trips_queue"
 
 func main() {
 	logger.SetFormatter(&logrus.JSONFormatter{TimestampFormat: time.RFC3339})
-	logger.SetLevel(logrus.InfoLevel) // InfoLevel is faster than Debug for production/perf-test
+	logger.SetLevel(logrus.InfoLevel)
 
+	// DB Setup
 	connStr := os.Getenv("DATABASE_URL")
 	if connStr == "" {
-		connStr = "postgres://user:password@db:5432/geo?sslmode=disable"
+		logger.Fatal("DATABASE_URL environment variable is required")
 	}
 
 	var err error
-	db, err = sql.Open("postgres", connStr)
+	// Retry Database connection
+	for i := 0; i < 10; i++ {
+		db, err = sql.Open("postgres", connStr)
+		if err == nil {
+			err = db.Ping()
+			if err == nil {
+				break
+			}
+		}
+		logger.Infof("Waiting for Database... (attempt %d)", i+1)
+		time.Sleep(5 * time.Second)
+	}
 	if err != nil {
-		logger.Fatal(err)
+		logger.Fatal("Could not connect to Database:", err)
 	}
 
-	// TUNE DB POOL (Part 2: Resource Collapse Prevention)
-	db.SetMaxOpenConns(25) // Prevent DB from crashing under high load
-	db.SetMaxIdleConns(25)
-	db.SetConnMaxLifetime(5 * time.Minute)
-
+	db.SetMaxOpenConns(100)
+	db.SetMaxIdleConns(100)
 	setupDatabase()
 
-	mux := http.NewServeMux()
-	mux.Handle("/calculate-fare", metricsMiddleware("/calculate-fare", http.HandlerFunc(calculateFareHandler)))
-	mux.Handle("/save-trip", metricsMiddleware("/save-trip", http.HandlerFunc(saveTripHandler)))
-	mux.Handle("/log", metricsMiddleware("/log", http.HandlerFunc(clientLogHandler)))
-	mux.Handle("/metrics", promhttp.Handler())
-	mux.HandleFunc("/health", healthHandler)
-
-	// TUNE HTTP SERVER (Part 2: OS-level mechanics and connection pools)
-	server := &http.Server{
-		Addr:         ":8080",
-		Handler:      mux,
-		ReadTimeout:  5 * time.Second,  // Fast read
-		WriteTimeout: 10 * time.Second, // Safe write
-		IdleTimeout:  120 * time.Second, // Long-lived connections reuse
+	// RabbitMQ Setup
+	rabbitURL := os.Getenv("RABBITMQ_URL")
+	if rabbitURL == "" {
+		logger.Fatal("RABBITMQ_URL environment variable is required")
 	}
 
-	logger.WithField("port", ":8080").Info("High-Performance Server Starting")
-	logger.Fatal(server.ListenAndServe())
-}
+	// Retry RabbitMQ connection
+	for i := 0; i < 10; i++ {
+		rabbitConn, err = amqp.Dial(rabbitURL)
+		if err == nil {
+			break
+		}
+		logger.Infof("Waiting for RabbitMQ... (attempt %d)", i+1)
+		time.Sleep(5 * time.Second)
+	}
+	if err != nil {
+		logger.Fatal("Could not connect to RabbitMQ:", err)
+	}
+	defer rabbitConn.Close()
 
-// MARK: - Middlewares
-type responseWriter struct {
-	http.ResponseWriter
-	statusCode int
-}
+	rabbitChan, err = rabbitConn.Channel()
+	if err != nil {
+		logger.Fatal("Could not open RabbitMQ channel:", err)
+	}
+	defer rabbitChan.Close()
 
-func (rw *responseWriter) WriteHeader(code int) {
-	rw.statusCode = code
-	rw.ResponseWriter.WriteHeader(code)
-}
+	_, err = rabbitChan.QueueDeclare(queueName, true, false, false, false, nil)
+	if err != nil {
+		logger.Fatal("Could not declare RabbitMQ queue:", err)
+	}
 
-func metricsMiddleware(endpoint string, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Load Shedding: Check if we have capacity
-		select {
-		case maxConcurrentRequests <- struct{}{}:
-			defer func() { <-maxConcurrentRequests }()
+	// Start Background Consumer
+	go startRabbitWorker()
+
+	prometheusHandler := fasthttpadaptor.NewFastHTTPHandler(promhttp.Handler())
+
+	requestHandler := func(ctx *fasthttp.RequestCtx) {
+		start := time.Now()
+		path := string(ctx.Path())
+		method := string(ctx.Method())
+
+		defer func() {
+			status := strconv.Itoa(ctx.Response.StatusCode())
+			httpRequestsTotal.WithLabelValues(method, path, status).Inc()
+			httpRequestDuration.WithLabelValues(method, path).Observe(time.Since(start).Seconds())
+		}()
+
+		switch path {
+		case "/calculate-fare":
+			handleCalculateFareFast(ctx)
+		case "/save-trip":
+			handleSaveTripFast(ctx)
+		case "/health":
+			ctx.SetStatusCode(fasthttp.StatusOK)
+			ctx.SetBodyString("OK")
+		case "/metrics":
+			prometheusHandler(ctx)
 		default:
-			http.Error(w, "Server Busy", http.StatusServiceUnavailable)
-			return
+			ctx.Error("Not Found", fasthttp.StatusNotFound)
+		}
+	}
+
+	logger.Info("v4 RabbitMQ-backed FASTHTTP Server Starting on :8080")
+	if err := fasthttp.ListenAndServe(":8080", requestHandler); err != nil {
+		logger.Fatalf("Error in ListenAndServe: %s", err)
+	}
+}
+
+func handleCalculateFareFast(ctx *fasthttp.RequestCtx) {
+	distance, err := jsonparser.GetFloat(ctx.PostBody(), "distance_km")
+	if err != nil {
+		ctx.SetStatusCode(fasthttp.StatusBadRequest)
+		return
+	}
+
+	rawFare := 10000.0 + (5000.0 * distance)
+	totalFare := float64(int((rawFare+250)/500) * 500)
+
+	ctx.SetContentType("application/json")
+	fmt.Fprintf(ctx, `{"service_name":"GeoCar","fare_rupiah":%.0f,"formatted_fare":"Rp %.0f"}`, totalFare, totalFare)
+}
+
+func handleSaveTripFast(ctx *fasthttp.RequestCtx) {
+	body := ctx.PostBody()
+	
+	// Quick extraction to validate
+	source, _ := jsonparser.GetString(body, "source")
+	dest, _ := jsonparser.GetString(body, "destination")
+	fare, _ := jsonparser.GetFloat(body, "fare")
+	service, _ := jsonparser.GetString(body, "service_type")
+
+	trip := Trip{
+		Source:      source,
+		Destination: dest,
+		Fare:        fare,
+		ServiceType: service,
+	}
+
+	payload, _ := json.Marshal(trip)
+
+	err := rabbitChan.PublishWithContext(context.Background(), "", queueName, false, false, amqp.Publishing{
+		ContentType:  "application/json",
+		DeliveryMode: amqp.Persistent,
+		Body:         payload,
+	})
+
+	if err != nil {
+		logger.WithError(err).Error("Failed to publish to RabbitMQ")
+		ctx.SetStatusCode(fasthttp.StatusServiceUnavailable)
+		return
+	}
+
+	tripsSavedTotal.Inc()
+	ctx.SetStatusCode(fasthttp.StatusCreated)
+}
+
+func startRabbitWorker() {
+	msgs, err := rabbitChan.Consume(queueName, "", false, false, false, false, nil)
+	if err != nil {
+		logger.Fatal("Failed to register a consumer:", err)
+	}
+
+	batchSize := 500
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+
+	var batch []*Trip
+	var deliveries []amqp.Delivery
+
+	flush := func() {
+		if len(batch) == 0 { return }
+		
+		err := performExtremeBatchInsert(batch)
+		if err != nil {
+			logger.WithError(err).Error("Batch insert failed")
+			// In production, we should Nack and requeue or send to a DLQ
+		} else {
+			for _, d := range deliveries { d.Ack(false) }
 		}
 
-		start := time.Now()
-		
-		// Use sync.Pool for the responseWriter wrapper
-		rw := responseWriterPool.Get().(*responseWriter)
-		rw.ResponseWriter = w
-		rw.statusCode = http.StatusOK
-		defer responseWriterPool.Put(rw)
+		batch = batch[:0]
+		deliveries = deliveries[:0]
+	}
 
-		next.ServeHTTP(rw, r)
-		
-		duration := time.Since(start).Seconds()
-		httpRequestsTotal.WithLabelValues(r.Method, endpoint, fmt.Sprintf("%d", rw.statusCode)).Inc()
-		httpRequestDuration.WithLabelValues(r.Method, endpoint).Observe(duration)
-	})
+	for {
+		select {
+		case d := <-msgs:
+			var trip Trip
+			if err := json.Unmarshal(d.Body, &trip); err == nil {
+				batch = append(batch, &trip)
+				deliveries = append(deliveries, d)
+			}
+			if len(batch) >= batchSize { flush() }
+		case <-ticker.C:
+			flush()
+		}
+	}
 }
 
-// MARK: - Handlers
-func calculateFareHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
+func performExtremeBatchInsert(trips []*Trip) error {
+	if len(trips) == 0 { return nil }
+
+	valueStrings := make([]string, 0, len(trips))
+	valueArgs := make([]interface{}, 0, len(trips)*4)
+	for i, trip := range trips {
+		offset := i * 4
+		valueStrings = append(valueStrings, fmt.Sprintf("($%d, $%d, $%d, $%d)", offset+1, offset+2, offset+3, offset+4))
+		valueArgs = append(valueArgs, trip.Source, trip.Destination, trip.Fare, trip.ServiceType)
 	}
 
-	// Use sync.Pool for request object
-	req := fareRequestPool.Get().(*FareRequest)
-	defer fareRequestPool.Put(req)
-
-	if err := json.NewDecoder(r.Body).Decode(req); err != nil {
-		http.Error(w, "Bad Request", http.StatusBadRequest)
-		return
-	}
-
-	totalFare := 10000.0 + (5000.0 * req.DistanceKm)
-
-	// Note: We don't pool the response here as json.Encoder manages its own buffers effectively,
-	// but we optimize by setting the content type first.
-	w.Header().Set("Content-Type", "application/json")
-	fmt.Fprintf(w, `{"service_name":"GeoCar Standard","fare_rupiah":%f,"formatted_fare":"Rp %.0f"}`, totalFare, totalFare)
-}
-
-func saveTripHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-
-	// Use sync.Pool for Trip object
-	trip := tripPool.Get().(*Trip)
-	defer tripPool.Put(trip)
-
-	if err := json.NewDecoder(r.Body).Decode(trip); err != nil {
-		http.Error(w, "Bad Request", http.StatusBadRequest)
-		return
-	}
-
-	// Database IO: Use context with timeout for fast failure
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-
-	_, err := db.ExecContext(ctx, "INSERT INTO trips (source, destination, fare, service_type) VALUES ($1, $2, $3, $4)", 
-		trip.Source, trip.Destination, trip.Fare, trip.ServiceType)
-	
-	if err != nil {
-		logger.WithError(err).Error("Database error")
-		http.Error(w, "Internal Error", http.StatusInternalServerError)
-		return
-	}
-
-	tripsTotal.Inc()
-	w.WriteHeader(http.StatusCreated)
-}
-
-func clientLogHandler(w http.ResponseWriter, r *http.Request) {
-	// Minimal work for logs to prevent them from slowing down the system
-	w.WriteHeader(http.StatusOK)
-}
-
-func healthHandler(w http.ResponseWriter, r *http.Request) {
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte("OK"))
+	stmt := fmt.Sprintf("INSERT INTO trips (source, destination, fare, service_type) VALUES %s", strings.Join(valueStrings, ","))
+	_, err := db.Exec(stmt, valueArgs...)
+	return err
 }
 
 func setupDatabase() {
-	// 1. Create table if not exists
 	createTableQuery := `
     CREATE TABLE IF NOT EXISTS trips (
         id SERIAL PRIMARY KEY,
         source TEXT,
         destination TEXT,
         fare DOUBLE PRECISION,
+        service_type TEXT,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );`
 	if _, err := db.Exec(createTableQuery); err != nil {
 		logger.Fatal(err)
-	}
-
-	// 2. Migration: Ensure service_type column exists
-	// This is a high-performance pattern: check and alter only if necessary
-	addColumnQuery := `ALTER TABLE trips ADD COLUMN IF NOT EXISTS service_type TEXT;`
-	if _, err := db.Exec(addColumnQuery); err != nil {
-		logger.WithError(err).Error("Failed to migrate schema")
 	}
 }

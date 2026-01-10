@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: geo-backend
+  namespace: geo-system
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: geo-backend
+  template:
+    metadata:
+      labels:
+        app: geo-backend
+    spec:
+      containers:
+      - name: backend
+        image: geo-backend:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8080
+        env:
+        - name: DATABASE_URL
+          value: "postgres://$(DB_USER):$(DB_PASSWORD)@db:5432/$(DB_NAME)?sslmode=disable"
+        - name: RABBITMQ_URL
+          value: "amqp://$(RABBIT_USER):$(RABBIT_PASSWORD)@rabbitmq:5672/"
+        - name: DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: geo-secrets
+              key: db-user
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: geo-secrets
+              key: db-password
+        - name: DB_NAME
+          valueFrom:
+            secretKeyRef:
+              name: geo-secrets
+              key: db-name
+        - name: RABBIT_USER
+          valueFrom:
+            secretKeyRef:
+              name: geo-secrets
+              key: rabbit-user
+        - name: RABBIT_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: geo-secrets
+              key: rabbit-password
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: geo-backend-service
+  namespace: geo-system
+spec:
+  type: LoadBalancer
+  selector:
+    app: geo-backend
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 8080

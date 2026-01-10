@@ -17,9 +17,22 @@
 		D02697ABE260393BB8675611 /* Pods_Geo.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Geo.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		43E9D76B2F10F7B100933BF2 /* Exceptions for "Geo" folder in "Geo" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 43E9D7582F10F7B000933BF2 /* Geo */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		43E9D75B2F10F7B000933BF2 /* Geo */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				43E9D76B2F10F7B100933BF2 /* Exceptions for "Geo" folder in "Geo" target */,
+			);
 			path = Geo;
 			sourceTree = "<group>";
 		};
