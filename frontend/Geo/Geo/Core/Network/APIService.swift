@@ -1,5 +1,6 @@
 @preconcurrency import Foundation
 import Alamofire
+import os.log
 
 // MARK: - API Errors
 enum APIError: Error {
@@ -25,6 +26,7 @@ enum APIError: Error {
 // MARK: - API Service
 final class APIService {
     static let shared = APIService()
+    private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Geo", category: "Network")
     
     private let session: Session
     
@@ -46,10 +48,9 @@ final class APIService {
         
         let parameters: [String: Any] = ["distance_km": distanceKm]
         
-        // Use raw responseData to bypass Decodable Sendable check issues
         session.request(url, method: .post, parameters: parameters, encoding: JSONEncoding.default)
             .validate(statusCode: 200..<300)
-            .responseData(queue: .global()) { response in
+            .responseData(queue: .global()) { [weak self] response in
                 switch response.result {
                 case .success(let data):
                     do {
@@ -57,9 +58,11 @@ final class APIService {
                         let fareResponse = try decoder.decode(FareResponse.self, from: data)
                         completion(.success(fareResponse.fareRupiah))
                     } catch {
+                        self?.logError(error, context: "calculateFare decoding")
                         completion(.failure(APIError.decodingError))
                     }
                 case .failure(let error):
+                    self?.logError(error, context: "calculateFare network")
                     completion(.failure(error))
                 }
             }
@@ -69,7 +72,6 @@ final class APIService {
         let urlString = "\(baseURL)/save-trip"
         guard let url = URL(string: urlString) else { return }
         
-        // Use a simple dictionary for parameters to avoid TripRequest Encodable issues
         let parameters: [String: Any] = [
             "source": source,
             "destination": destination,
@@ -79,8 +81,9 @@ final class APIService {
         
         session.request(url, method: .post, parameters: parameters, encoding: JSONEncoding.default)
             .validate(statusCode: 200..<300)
-            .response(queue: .global()) { response in
+            .response(queue: .global()) { [weak self] response in
                 if let error = response.error {
+                    self?.logError(error, context: "saveTrip network")
                     completion(.failure(error))
                 } else {
                     completion(.success(()))
@@ -88,7 +91,13 @@ final class APIService {
             }
     }
     
-    func logError(message: String) {
+    func logError(_ error: Error, context: String) {
+        let message = "[\(context)] Error: \(error.localizedDescription) - Details: \(String(describing: error))"
+        
+        // 1. Local Console Logging (Searchable in Xcode Console/Console.app)
+        logger.error("\(message, privacy: .public)")
+        
+        // 2. Remote Logging to Backend
         let urlString = "\(baseURL)/log"
         guard let url = URL(string: urlString) else { return }
         let parameters: [String: String] = ["message": message, "level": "ERROR"]

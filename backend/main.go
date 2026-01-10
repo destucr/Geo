@@ -139,6 +139,8 @@ func main() {
 			handleCalculateFareFast(ctx)
 		case "/save-trip":
 			handleSaveTripFast(ctx)
+		case "/log":
+			handleLog(ctx)
 		case "/health":
 			ctx.SetStatusCode(fasthttp.StatusOK)
 			ctx.SetBodyString("OK")
@@ -260,6 +262,33 @@ func performExtremeBatchInsert(trips []*Trip) error {
 	stmt := fmt.Sprintf("INSERT INTO trips (source, destination, fare, service_type) VALUES %s", strings.Join(valueStrings, ","))
 	_, err := db.Exec(stmt, valueArgs...)
 	return err
+}
+
+func handleLog(ctx *fasthttp.RequestCtx) {
+	var body map[string]interface{}
+	if err := json.Unmarshal(ctx.PostBody(), &body); err != nil {
+		ctx.SetStatusCode(fasthttp.StatusBadRequest)
+		return
+	}
+
+	message, _ := body["message"].(string)
+	level, _ := body["level"].(string)
+
+	logEntry := logger.WithFields(logrus.Fields{
+		"client_ip": ctx.RemoteIP().String(),
+		"user_agent": string(ctx.UserAgent()),
+	})
+
+	switch strings.ToUpper(level) {
+	case "ERROR":
+		logEntry.Error(message)
+	case "WARN":
+		logEntry.Warn(message)
+	default:
+		logEntry.Info(message)
+	}
+
+	ctx.SetStatusCode(fasthttp.StatusOK)
 }
 
 func setupDatabase() {
